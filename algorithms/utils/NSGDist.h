@@ -18,6 +18,39 @@
 
 namespace efanna2e {
 
+#ifdef __AVX__
+static inline float hsum256_ps(__m256 v) {
+  __m128 vlow = _mm256_castps256_ps128(v);
+  __m128 vhigh = _mm256_extractf128_ps(v, 1);
+  vlow = _mm_add_ps(vlow, vhigh);
+  __m128 shuf = _mm_movehdup_ps(vlow);
+  __m128 sums = _mm_add_ps(vlow, shuf);
+  shuf = _mm_movehl_ps(shuf, sums);
+  sums = _mm_add_ss(sums, shuf);
+  return _mm_cvtss_f32(sums);
+}
+
+static inline __m256 fmadd256_ps(__m256 a, __m256 b, __m256 c) {
+#ifdef __FMA__
+  return _mm256_fmadd_ps(a, b, c);
+#else
+  return _mm256_add_ps(c, _mm256_mul_ps(a, b));
+#endif
+}
+#endif
+
+#ifdef __AVX2__
+static inline int32_t hsum256_epi32(__m256i v) {
+  __m128i vlow = _mm256_castsi256_si128(v);
+  __m128i vhigh = _mm256_extracti128_si256(v, 1);
+  vlow = _mm_add_epi32(vlow, vhigh);
+  __m128i hi64 = _mm_unpackhi_epi64(vlow, vlow);
+  __m128i sum64 = _mm_add_epi32(vlow, hi64);
+  __m128i hi32 = _mm_shuffle_epi32(sum64, _MM_SHUFFLE(2, 3, 0, 1));
+  return _mm_cvtsi128_si32(_mm_add_epi32(sum64, hi32));
+}
+#endif
+
 // atomic_sum_counter<size_t> distance_calls;
 
 enum Metric { L2 = 0, INNER_PRODUCT = 1, FAST_L2 = 2, PQ = 3 };
@@ -35,33 +68,22 @@ class DistanceL2 : public Distance {
 
 #ifdef __GNUC__
 #ifdef __AVX__
-
-#define AVX_L2SQR(addr1, addr2, dest, tmp1, tmp2) \
-  tmp1 = _mm256_loadu_ps(addr1);                  \
-  tmp2 = _mm256_loadu_ps(addr2);                  \
-  tmp1 = _mm256_sub_ps(tmp1, tmp2);               \
-  tmp1 = _mm256_mul_ps(tmp1, tmp1);               \
-  dest = _mm256_add_ps(dest, tmp1);
-
-    __m256 sum;
-    __m256 l0, l1;
-    __m256 r0, r1;
-    size_t qty16 = size >> 4;
-    size_t aligned_size = qty16 << 4;
-    const float *l = a;
-    const float *r = b;
-
-    float unpack[8] __attribute__((aligned(32))) = {0, 0, 0, 0, 0, 0, 0, 0};
-    sum = _mm256_loadu_ps(unpack);
-
-    for (unsigned i = 0; i < aligned_size; i += 16, l += 16, r += 16) {
-      AVX_L2SQR(l, r, sum, l0, r0);
-      AVX_L2SQR(l + 8, r + 8, sum, l1, r1);
+    __m256 sum0 = _mm256_setzero_ps();
+    __m256 sum1 = _mm256_setzero_ps();
+    unsigned i = 0;
+    for (; i + 16 <= size; i += 16) {
+      __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i));
+      __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8));
+      sum0 = fmadd256_ps(d0, d0, sum0);
+      sum1 = fmadd256_ps(d1, d1, sum1);
     }
-    _mm256_storeu_ps(unpack, sum);
-    result = unpack[0] + unpack[1] + unpack[2] + unpack[3] + unpack[4] + unpack[5] + unpack[6] + unpack[7];
-    for (unsigned i = aligned_size; i < size; ++i, ++l, ++r) {
-      float diff = *l - *r;
+    for (; i + 8 <= size; i += 8) {
+      __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i));
+      sum0 = fmadd256_ps(d0, d0, sum0);
+    }
+    result = hsum256_ps(_mm256_add_ps(sum0, sum1));
+    for (; i < size; ++i) {
+      float diff = a[i] - b[i];
       result += diff * diff;
     }
     
@@ -143,36 +165,20 @@ class DistanceInnerProduct : public Distance {
     float result = 0;
 #ifdef __GNUC__
 #ifdef __AVX__
-#define AVX_DOT(addr1, addr2, dest, tmp1, tmp2) \
-  tmp1 = _mm256_loadu_ps(addr1);                \
-  tmp2 = _mm256_loadu_ps(addr2);                \
-  tmp1 = _mm256_mul_ps(tmp1, tmp2);             \
-  dest = _mm256_add_ps(dest, tmp1);
-
-    __m256 sum;
-    __m256 l0, l1;
-    __m256 r0, r1;
-    unsigned D = (size + 7) & ~7U;
-    unsigned DR = D % 16;
-    unsigned DD = D - DR;
-    const float *l = a;
-    const float *r = b;
-    const float *e_l = l + DD;
-    const float *e_r = r + DD;
-    float unpack[8] __attribute__((aligned(32))) = {0, 0, 0, 0, 0, 0, 0, 0};
-
-    sum = _mm256_loadu_ps(unpack);
-    if (DR) {
-      AVX_DOT(e_l, e_r, sum, l0, r0);
+    __m256 sum0 = _mm256_setzero_ps();
+    __m256 sum1 = _mm256_setzero_ps();
+    unsigned i = 0;
+    for (; i + 16 <= size; i += 16) {
+      sum0 = fmadd256_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), sum0);
+      sum1 = fmadd256_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), sum1);
     }
-
-    for (unsigned i = 0; i < DD; i += 16, l += 16, r += 16) {
-      AVX_DOT(l, r, sum, l0, r0);
-      AVX_DOT(l + 8, r + 8, sum, l1, r1);
+    for (; i + 8 <= size; i += 8) {
+      sum0 = fmadd256_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), sum0);
     }
-    _mm256_storeu_ps(unpack, sum);
-    result = unpack[0] + unpack[1] + unpack[2] + unpack[3] + unpack[4] +
-             unpack[5] + unpack[6] + unpack[7];
+    result = hsum256_ps(_mm256_add_ps(sum0, sum1));
+    for (; i < size; ++i) {
+      result += a[i] * b[i];
+    }
 /*
 #else
 #ifdef __SSE2__
@@ -245,31 +251,23 @@ class DistanceFastL2 : public DistanceInnerProduct {
     float result = 0;
 #ifdef __GNUC__
 #ifdef __AVX__
-#define AVX_L2NORM(addr, dest, tmp) \
-  tmp = _mm256_loadu_ps(addr);      \
-  tmp = _mm256_mul_ps(tmp, tmp);    \
-  dest = _mm256_add_ps(dest, tmp);
-
-    __m256 sum;
-    __m256 l0, l1;
-    unsigned D = (size + 7) & ~7U;
-    unsigned DR = D % 16;
-    unsigned DD = D - DR;
-    const float *l = a;
-    const float *e_l = l + DD;
-    float unpack[8] __attribute__((aligned(32))) = {0, 0, 0, 0, 0, 0, 0, 0};
-
-    sum = _mm256_loadu_ps(unpack);
-    if (DR) {
-      AVX_L2NORM(e_l, sum, l0);
+    __m256 sum0 = _mm256_setzero_ps();
+    __m256 sum1 = _mm256_setzero_ps();
+    unsigned i = 0;
+    for (; i + 16 <= size; i += 16) {
+      __m256 v0 = _mm256_loadu_ps(a + i);
+      __m256 v1 = _mm256_loadu_ps(a + i + 8);
+      sum0 = fmadd256_ps(v0, v0, sum0);
+      sum1 = fmadd256_ps(v1, v1, sum1);
     }
-    for (unsigned i = 0; i < DD; i += 16, l += 16) {
-      AVX_L2NORM(l, sum, l0);
-      AVX_L2NORM(l + 8, sum, l1);
+    for (; i + 8 <= size; i += 8) {
+      __m256 v0 = _mm256_loadu_ps(a + i);
+      sum0 = fmadd256_ps(v0, v0, sum0);
     }
-    _mm256_storeu_ps(unpack, sum);
-    result = unpack[0] + unpack[1] + unpack[2] + unpack[3] + unpack[4] +
-             unpack[5] + unpack[6] + unpack[7];
+    result = hsum256_ps(_mm256_add_ps(sum0, sum1));
+    for (; i < size; ++i) {
+      result += a[i] * a[i];
+    }
 /*
 #else
 #ifdef __SSE2__

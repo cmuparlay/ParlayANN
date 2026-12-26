@@ -53,7 +53,30 @@ inline float euclidian_distance_(const uint8_t *p, const uint8_t *q, unsigned d)
 
 inline float euclidian_distance(const uint8_t *p, const uint8_t *q, unsigned d) {
   int32_t result = 0;
-  for (int i = 0; i < d; i++) {
+  unsigned i = 0;
+#ifdef __AVX2__
+  __m256i sum0 = _mm256_setzero_si256();
+  __m256i sum1 = _mm256_setzero_si256();
+  for (; i + 32 <= d; i += 32) {
+    __m256i p0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(p + i)));
+    __m256i q0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(q + i)));
+    __m256i d0 = _mm256_sub_epi16(p0, q0);
+    sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(d0, d0));
+
+    __m256i p1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(p + i + 16)));
+    __m256i q1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(q + i + 16)));
+    __m256i d1 = _mm256_sub_epi16(p1, q1);
+    sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(d1, d1));
+  }
+  for (; i + 16 <= d; i += 16) {
+    __m256i p0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(p + i)));
+    __m256i q0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(q + i)));
+    __m256i d0 = _mm256_sub_epi16(p0, q0);
+    sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(d0, d0));
+  }
+  result = efanna2e::hsum256_epi32(_mm256_add_epi32(sum0, sum1));
+#endif
+  for (; i < d; i++) {
     int32_t qi = (int32_t) p[i];
     int32_t pi = (int32_t) q[i];
     result += (qi - pi) * (qi - pi);
@@ -72,8 +95,31 @@ inline float euclidian_distance(const uint16_t *p, const uint16_t *q, unsigned d
 }
 
 inline float euclidian_distance(const int8_t *p, const int8_t *q, unsigned d) {
-  int result = 0;
-  for (int i = 0; i < d; i++) {
+  int32_t result = 0;
+  unsigned i = 0;
+#ifdef __AVX2__
+  __m256i sum0 = _mm256_setzero_si256();
+  __m256i sum1 = _mm256_setzero_si256();
+  for (; i + 32 <= d; i += 32) {
+    __m256i p0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + i)));
+    __m256i q0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(q + i)));
+    __m256i d0 = _mm256_sub_epi16(q0, p0);
+    sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(d0, d0));
+
+    __m256i p1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + i + 16)));
+    __m256i q1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(q + i + 16)));
+    __m256i d1 = _mm256_sub_epi16(q1, p1);
+    sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(d1, d1));
+  }
+  for (; i + 16 <= d; i += 16) {
+    __m256i p0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + i)));
+    __m256i q0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(q + i)));
+    __m256i d0 = _mm256_sub_epi16(q0, p0);
+    sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(d0, d0));
+  }
+  result = efanna2e::hsum256_epi32(_mm256_add_epi32(sum0, sum1));
+#endif
+  for (; i < d; i++) {
     result += ((int32_t)((int16_t)q[i] - (int16_t)p[i])) *
       ((int32_t)((int16_t)q[i] - (int16_t)p[i]));
   }
@@ -81,12 +127,33 @@ inline float euclidian_distance(const int8_t *p, const int8_t *q, unsigned d) {
 }
 
 float euclidian_distance(const float *p, const float *q, unsigned d) {
-  // efanna2e::DistanceL2 distfunc;
-  // return distfunc.compare(p, q, d);
-  float result = 0.0;
-  for (int i = 0; i < d; i++)
+  float result = 0.0f;
+  unsigned i = 0;
+#if defined(__GNUC__) && defined(__AVX__)
+  __m256 sum0 = _mm256_setzero_ps();
+  __m256 sum1 = _mm256_setzero_ps();
+  __m256 sum2 = _mm256_setzero_ps();
+  __m256 sum3 = _mm256_setzero_ps();
+  for (; i + 32 <= d; i += 32) {
+    __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(q + i), _mm256_loadu_ps(p + i));
+    __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(q + i + 8), _mm256_loadu_ps(p + i + 8));
+    __m256 d2 = _mm256_sub_ps(_mm256_loadu_ps(q + i + 16), _mm256_loadu_ps(p + i + 16));
+    __m256 d3 = _mm256_sub_ps(_mm256_loadu_ps(q + i + 24), _mm256_loadu_ps(p + i + 24));
+    sum0 = efanna2e::fmadd256_ps(d0, d0, sum0);
+    sum1 = efanna2e::fmadd256_ps(d1, d1, sum1);
+    sum2 = efanna2e::fmadd256_ps(d2, d2, sum2);
+    sum3 = efanna2e::fmadd256_ps(d3, d3, sum3);
+  }
+  for (; i + 8 <= d; i += 8) {
+    __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(q + i), _mm256_loadu_ps(p + i));
+    sum0 = efanna2e::fmadd256_ps(d0, d0, sum0);
+  }
+  result = efanna2e::hsum256_ps(
+      _mm256_add_ps(_mm256_add_ps(sum0, sum1), _mm256_add_ps(sum2, sum3)));
+#endif
+  for (; i < d; i++)
     result += (q[i] - p[i]) * (q[i] - p[i]);
-  return (float)result;
+  return result;
 }
 
 template<typename T_, long range=(1l << sizeof(T_)*8) - 1>

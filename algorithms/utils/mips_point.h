@@ -42,24 +42,82 @@
 namespace parlayANN {
 
   inline float mips_distance(const uint8_t *p, const uint8_t *q, unsigned d) {
-    int result = 0;
-    for (int i = 0; i < d; i++) {
+    int32_t result = 0;
+    unsigned i = 0;
+#ifdef __AVX2__
+    __m256i sum0 = _mm256_setzero_si256();
+    __m256i sum1 = _mm256_setzero_si256();
+    for (; i + 32 <= d; i += 32) {
+      __m256i p0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(p + i)));
+      __m256i q0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(q + i)));
+      sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(p0, q0));
+
+      __m256i p1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(p + i + 16)));
+      __m256i q1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(q + i + 16)));
+      sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(p1, q1));
+    }
+    for (; i + 16 <= d; i += 16) {
+      __m256i p0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(p + i)));
+      __m256i q0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(q + i)));
+      sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(p0, q0));
+    }
+    result = efanna2e::hsum256_epi32(_mm256_add_epi32(sum0, sum1));
+#endif
+    for (; i < d; i++) {
       result += ((int32_t)q[i]) * ((int32_t)p[i]);
     }
     return -((float)result);
   }
 
   inline float mips_distance(const int8_t *p, const int8_t *q, unsigned d) {
-    int result = 0;
-    for (int i = 0; i < d; i++) {
+    int32_t result = 0;
+    unsigned i = 0;
+#ifdef __AVX2__
+    __m256i sum0 = _mm256_setzero_si256();
+    __m256i sum1 = _mm256_setzero_si256();
+    for (; i + 32 <= d; i += 32) {
+      __m256i p0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + i)));
+      __m256i q0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(q + i)));
+      sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(p0, q0));
+
+      __m256i p1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + i + 16)));
+      __m256i q1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(q + i + 16)));
+      sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(p1, q1));
+    }
+    for (; i + 16 <= d; i += 16) {
+      __m256i p0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + i)));
+      __m256i q0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(q + i)));
+      sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(p0, q0));
+    }
+    result = efanna2e::hsum256_epi32(_mm256_add_epi32(sum0, sum1));
+#endif
+    for (; i < d; i++) {
       result += ((int32_t)q[i]) * ((int32_t)p[i]);
     }
     return -((float)result);
   }
 
   inline float mips_distance(const float *p, const float *q, unsigned d) {
-    float result = 0;
-    for (int i = 0; i < d; i++) {
+    float result = 0.0f;
+    unsigned i = 0;
+#if defined(__GNUC__) && defined(__AVX__)
+    __m256 sum0 = _mm256_setzero_ps();
+    __m256 sum1 = _mm256_setzero_ps();
+    __m256 sum2 = _mm256_setzero_ps();
+    __m256 sum3 = _mm256_setzero_ps();
+    for (; i + 32 <= d; i += 32) {
+      sum0 = efanna2e::fmadd256_ps(_mm256_loadu_ps(q + i), _mm256_loadu_ps(p + i), sum0);
+      sum1 = efanna2e::fmadd256_ps(_mm256_loadu_ps(q + i + 8), _mm256_loadu_ps(p + i + 8), sum1);
+      sum2 = efanna2e::fmadd256_ps(_mm256_loadu_ps(q + i + 16), _mm256_loadu_ps(p + i + 16), sum2);
+      sum3 = efanna2e::fmadd256_ps(_mm256_loadu_ps(q + i + 24), _mm256_loadu_ps(p + i + 24), sum3);
+    }
+    for (; i + 8 <= d; i += 8) {
+      sum0 = efanna2e::fmadd256_ps(_mm256_loadu_ps(q + i), _mm256_loadu_ps(p + i), sum0);
+    }
+    result = efanna2e::hsum256_ps(
+        _mm256_add_ps(_mm256_add_ps(sum0, sum1), _mm256_add_ps(sum2, sum3)));
+#endif
+    for (; i < d; i++) {
       result += (q[i]) * (p[i]);
     }
     return -result;
